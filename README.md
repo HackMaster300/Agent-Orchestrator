@@ -4,7 +4,7 @@
 
 Uma skill do Claude Code para coordenar **muitos subagentes em paralelo** num trabalho que mistura pesquisa e código, sem colisões, sem perder o estado e sem gastar tokens à toa.
 
-> **Estado:** a lógica dos scripts e do hook está coberta por um autoteste (65 verificações, sem agentes).
+> **Estado:** protótipo funcional. A lógica dos scripts e do hook está coberta por um autoteste sem agentes (64 verificações por contagem estática do código), mas a validação em sessões reais do Claude Code ainda está em curso. Não há CI. Ver [Estado do projecto](#estado-do-projecto).
 
 ![Visão geral](docs/img/01-overview.svg)
 
@@ -146,6 +146,7 @@ O Claude usa-os por ti; ficam documentados para depurar ou retomar uma corrida.
 | `resume <dir>` | Retoma uma corrida parada depois de resolveres a causa |
 | `union <dir> <ficheiros>` | Marca ficheiros só de anexos para fusão por *union* |
 | `assemble <dir> --target F --parts a,b` | Monta um ficheiro a partir de fragmentos |
+| `merge-order <dir>` | Simula a ordem de merge dos escritores terminados e ainda não integrados |
 | `bootstrap <dir> <id>` | Passo 0 do escritor: posiciona o worktree e arma o hook |
 | `check-writeset <dir> <id>` | O escritor ficou dentro do seu write-set? |
 | `integrate <dir>` | Verifica, junta, testa e reverte se falhar |
@@ -187,6 +188,13 @@ python3 skills/agent-orchestrator/scripts/selftest.py
 ```
 
 Cria um repositório temporário, simula escritores com worktrees reais e verifica: bootstrap, write-sets, integração por ondas, conflitos, reversão por testes falhados, edição do plano, o hook, e a política de retentativas (espera, pausa global, esgotamento e retoma) e os ficheiros partilhados (regiões, conflito, union e fragmentos).
+
+## Estado do projecto
+
+- **Maturidade:** protótipo funcional. A lógica determinística (plano, write-sets, integração, retentativas, hook) é testada pelo autoteste; o comportamento do Claude Code com subagentes e worktrees é o que ainda precisa de validação em sessões reais (ver [`verify-assumptions.md`](skills/agent-orchestrator/references/verify-assumptions.md)).
+- **Autoteste:** `selftest.py` tem 59 chamadas a `check(`, uma delas num ciclo de 6 iterações, o que dá 64 verificações por contagem estática. O número não foi confirmado por execução.
+- **CI:** não existe workflow de GitHub Actions; o autoteste corre-se à mão.
+- **Marca e autoria:** Zharak é a marca do autor deste repositório, Zerdone Rocha.
 
 ## Contribuir
 
