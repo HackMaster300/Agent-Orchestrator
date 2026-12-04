@@ -46,7 +46,7 @@ def main():
         print(f"[orchestrator] BLOCKED: {target} is outside your worktree ({top_real}). "
               f"Edit only files inside your own worktree.", file=sys.stderr)
         return 2
-    rel = os.path.relpath(target, top_real)
+    rel = os.path.relpath(target, top_real).replace(os.sep, "/")  # globs use '/', also on Windows
     if in_write_set(rel, effective_write_set(task)):
         return 0
     print(f"[orchestrator] BLOCKED: {rel} is outside the write-set of task {task['id']} "
