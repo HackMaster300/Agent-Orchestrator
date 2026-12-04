@@ -48,6 +48,72 @@ def writer(repo, wts, run, tid, files, msg=None):
     return wt, b
 
 
+def make_link(link, target):
+    """Directory link for the test: symlink on POSIX, junction on Windows. False if unsupported."""
+    link, target = os.path.normpath(link), os.path.normpath(target)  # mklink dislikes mixed separators
+    try:
+        if os.name == "nt":
+            r = sh(["cmd", "/c", "mklink", "/J", link, target])
+            return r.returncode == 0 and os.path.isdir(link)
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+
+
+def new_repo(tmp, name):
+    """A fresh git repo with one commit on main; returns its path."""
+    repo = os.path.join(tmp, name)
+    os.makedirs(repo)
+    sh("git init -q -b main && git config user.email t@t && git config user.name t", cwd=repo)
+    write(os.path.join(repo, "README.md"), "x\n")
+    sh("git add -A && git commit -qm init", cwd=repo)
+    return repo
+
+
+def one_writer(repo, run, wts, tid="w1", files=None):
+    """add + set running + simulated writer + set done for one write task."""
+    orch("add", run, "--id", tid, "--kind", "write", "--title", tid, "--write-set", "src/**")
+    orch("set", run, tid, "running")
+    wt, b = writer(repo, wts, run, tid, files or {"src/a.py": "a\n"})
+    orch("set", run, tid, "done", "--branch", f"agent/{tid}")
+    return wt, b
+
+
+def test_safe_cleanup(tmp):
+    """cleanup must never delete through a link (node_modules -> shared folder)."""
+    sys.path.insert(0, HERE)
+    import orch as om
+    repo = new_repo(tmp, "repo_a")
+    run, wts = os.path.join(repo, ".claude/runs/a1"), os.path.join(tmp, "wts_a")
+    target, target2 = os.path.join(tmp, "shared_nm"), os.path.join(tmp, "shared_nm2")
+    write(os.path.join(target, "pkg/index.js"), "keep\n")
+    write(os.path.join(target2, "pkg/index.js"), "keep2\n")
+    orch("init", run, "--goal", "links", cwd=repo)
+    wt, _ = one_writer(repo, run, wts)
+    if not (make_link(os.path.join(wt, "node_modules"), target)
+            and make_link(os.path.join(run, "integration", "node_modules"), target2)):
+        print("SKIP cleanup-with-link checks: this platform cannot create a directory link here")
+        return
+    orch("integrate", run)
+    r = orch("cleanup", run, "--all")
+    check("cleanup: unlinks the link and says so", "unlinked node_modules" in r.stdout, r.stdout + r.stderr)
+    check("cleanup: link target contents survive (writer worktree)", os.path.isfile(os.path.join(target, "pkg/index.js")))
+    check("cleanup: link target contents survive (integration worktree)", os.path.isfile(os.path.join(target2, "pkg/index.js")))
+    check("cleanup: worktrees are gone", not os.path.exists(wt) and not os.path.exists(os.path.join(run, "integration")))
+    check("unlink_links never raises on a missing path", om.unlink_links(os.path.join(tmp, "nope")) == ([], []))
+    # fail-safe: if the link cannot be removed, the worktree is kept
+    sh(["git", "worktree", "add", "-b", "agent/keep", os.path.join(tmp, "wt_keep"), "main"], cwd=repo)
+    if make_link(os.path.join(tmp, "wt_keep", "node_modules"), target):
+        real, om.remove_link = om.remove_link, (lambda p: False)
+        try:
+            kept = om.remove_worktree(os.path.join(tmp, "wt_keep"), repo)
+        finally:
+            om.remove_link = real
+        check("remove_worktree refuses when a link cannot be removed", kept is False and os.path.isdir(os.path.join(tmp, "wt_keep")))
+        check("fail-safe left the target intact", os.path.isfile(os.path.join(target, "pkg/index.js")))
+
+
 def main():
     tmp = tempfile.mkdtemp()
     repo, wts = os.path.join(tmp, "repo"), os.path.join(tmp, "wts")
@@ -251,6 +317,8 @@ def main():
     r = orch("cleanup", run, "--all")
     check("cleanup removes merged branches", r.returncode == 0 and "removed agent/w1" in r.stdout, r.stdout + r.stderr)
     check("unmerged branches are kept", "agent/w2" in sh("git branch", cwd=repo).stdout)
+
+    test_safe_cleanup(tmp)
 
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + ', '.join(fails)}")
     sys.exit(1 if fails else 0)

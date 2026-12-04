@@ -811,6 +811,67 @@ def worktrees(cwd):
     return out
 
 
+REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT (Windows junctions and symlinks)
+
+
+def is_link(path):
+    """True for a symlink or, on Windows, a junction / reparse point. Never follows the link."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    if isjunction:
+        return isjunction(path)
+    try:
+        return bool(os.lstat(path).st_file_attributes & REPARSE_POINT)
+    except (OSError, AttributeError):
+        return False
+
+
+def remove_link(path):
+    """Remove the link itself (unlink, else rmdir for a junction). Never recursive."""
+    try:
+        os.unlink(path)
+    except OSError:
+        try:
+            os.rmdir(path)  # a junction is removed like an empty directory
+        except OSError:
+            pass
+    return not os.path.lexists(path)
+
+
+def unlink_links(path):
+    """Remove ONLY the links at the top level of a worktree, so that `git worktree remove`
+    cannot recurse through one (e.g. node_modules -> main checkout) and delete the target's
+    contents. Returns (removed, failed) name lists; never raises."""
+    removed, failed = [], []
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return removed, failed
+    for name in names:
+        full = os.path.join(path, name)
+        if not is_link(full):
+            continue
+        (removed if remove_link(full) else failed).append(name)
+    for name in removed:
+        print(f"unlinked {name} in {path} (link only; its target was not touched)")
+    for name in failed:
+        print(f"warning: could not unlink {name} in {path}")
+    return removed, failed
+
+
+def remove_worktree(path, cwd):
+    """`git worktree remove`, but only after every top-level link is gone. Fail-safe:
+    if a link cannot be removed the worktree is left alone."""
+    _, failed = unlink_links(path)
+    if failed:
+        print(f"warning: worktree {path} NOT removed: link(s) {', '.join(failed)} still present. "
+              f"Remove them by hand (rmdir/unlink the link itself, never rm -r), then rerun cleanup.")
+        return False
+    git(["worktree", "remove", "--force", path], cwd=cwd)
+    return True
+
+
 def cmd_cleanup(args):
     plan = load(args.run_dir)
     cwd = plan["run_dir"]
@@ -820,14 +881,14 @@ def cmd_cleanup(args):
         if not (b and t.get("merged")):
             continue
         if b in wts:
-            git(["worktree", "remove", "--force", wts[b]], cwd=cwd)
+            remove_worktree(wts[b], cwd)
         r = git(["branch", "-D", b], cwd=cwd)
         print(f"{t['id']}: removed {b}" if r.returncode == 0 else f"{t['id']}: {r.stderr.strip()}")
     if args.all:
         sync_union_attrs(plan, active=False)
     if args.all and plan.get("integration_dir") and os.path.isdir(plan["integration_dir"]):
-        git(["worktree", "remove", "--force", plan["integration_dir"]], cwd=cwd)
-        print(f"removed integration worktree (branch {plan['integration_branch']} kept until you delete it)")
+        if remove_worktree(plan["integration_dir"], cwd):
+            print(f"removed integration worktree (branch {plan['integration_branch']} kept until you delete it)")
     git(["worktree", "prune"], cwd=cwd)
     left = [t["id"] for t in plan["tasks"] if t.get("branch") and not t.get("merged")]
     if left:
