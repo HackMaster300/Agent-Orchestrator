@@ -2,7 +2,7 @@
 """Run-state manager for the agent-orchestrator skill (stdlib only).
 
 Run lifecycle
-  init <run_dir> --goal TEXT [--mode checkpoint|auto] [--test-cmd CMD] [--link-dir NAME]...
+  init <run_dir> --goal TEXT [--mode checkpoint|auto] [--test-cmd CMD] [--link-dir NAME]... [--repo PATH]
   validate <run_dir>
   next <run_dir>                      tasks that can be launched now
   set <run_dir> <id> <status> [--summary T] [--branch B]
@@ -112,6 +112,11 @@ def in_future(x):
 
 def by_id(plan):
     return {t["id"]: t for t in plan["tasks"]}
+
+
+def repo_dir(plan):
+    """The git repository every git call runs in. Old plans (no `repo_dir`) lived inside the repo."""
+    return plan.get("repo_dir") or plan["run_dir"]
 
 
 def csv(s):
@@ -396,6 +401,31 @@ def policy_from_args(args, base=None):
     return pol
 
 
+def find_repo(path):
+    r = git(["rev-parse", "--show-toplevel"], cwd=path)
+    top = r.stdout.strip() if r.returncode == 0 else ""
+    return os.path.normpath(top) if top else None
+
+
+def resolve_repo(repo_arg, run_dir):
+    """--repo PATH, else the repo containing the run dir, else the repo of the current directory."""
+    if repo_arg:
+        return find_repo(os.path.abspath(repo_arg)) or die(f"--repo {repo_arg} is not inside a git repository")
+    return find_repo(run_dir) or find_repo(os.getcwd())
+
+
+def is_inside(path, folder):
+    path, folder = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def protect_run_dir(run_dir, repo):
+    """A run dir inside the repo must never be committed by `git add -A`: ignore everything in it."""
+    if repo and is_inside(run_dir, repo):
+        with open(os.path.join(run_dir, ".gitignore"), "w") as f:
+            f.write("*\n")
+
+
 def cmd_init(args):
     run_dir = os.path.abspath(args.run_dir)
     link_dirs = csv_unique(args.link_dirs)
@@ -407,8 +437,10 @@ def cmd_init(args):
     os.makedirs(run_dir, exist_ok=True)
     for sub in ("findings", "results", "briefs"):
         os.makedirs(os.path.join(run_dir, sub), exist_ok=True)
+    repo = resolve_repo(args.repo, run_dir)
+    protect_run_dir(run_dir, repo)
     sha = None
-    r = git(["rev-parse", "HEAD"], cwd=run_dir)
+    r = git(["rev-parse", "HEAD"], cwd=repo or run_dir)
     if r.returncode == 0:
         sha = r.stdout.strip()
     else:
@@ -419,6 +451,7 @@ def cmd_init(args):
         "mode": args.mode,
         "run_id": run_id,
         "run_dir": run_dir,
+        "repo_dir": repo,
         "base_sha": sha,
         "integration_branch": f"orch/{run_id}" if sha else None,
         "integration_dir": os.path.join(run_dir, "integration") if sha else None,
@@ -432,17 +465,18 @@ def cmd_init(args):
         "tasks": [],
     }
     if sha:
-        if git(["status", "--porcelain"], cwd=run_dir).stdout.strip():
+        if git(["status", "--porcelain"], cwd=repo).stdout.strip():
             print("warning: working tree has uncommitted changes; agents will not see them")
-        r = git(["branch", plan["integration_branch"], sha], cwd=run_dir)
+        r = git(["branch", plan["integration_branch"], sha], cwd=repo)
         if r.returncode:
             die(f"cannot create branch {plan['integration_branch']}: {r.stderr.strip()}")
-        r = git(["worktree", "add", plan["integration_dir"], plan["integration_branch"]], cwd=run_dir)
+        r = git(["worktree", "add", plan["integration_dir"], plan["integration_branch"]], cwd=repo)
         if r.returncode:
             die(f"cannot create integration worktree: {r.stderr.strip()}")
         link_shared_dirs(plan, plan["integration_dir"])
     save(run_dir, plan)
     print(f"initialized {run_dir}\n  base_sha={sha}\n  integration={plan['integration_branch']} at {plan['integration_dir']}")
+    print(f"  repo={repo}")
 
 
 # -------------------------------------------------------------- validate
@@ -528,7 +562,7 @@ def cmd_next(args):
 def integration_tip(plan):
     if not plan.get("integration_branch"):
         return None
-    r = git(["rev-parse", plan["integration_branch"]], cwd=plan["run_dir"])
+    r = git(["rev-parse", plan["integration_branch"]], cwd=repo_dir(plan))
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -746,7 +780,7 @@ def add_excludes(top, entries):
 
 def writeset_violations(plan, t):
     base = t.get("start_sha") or plan.get("base_sha")
-    cwd = plan["integration_dir"] if plan.get("integration_dir") and os.path.isdir(plan["integration_dir"]) else plan["run_dir"]
+    cwd = plan["integration_dir"] if plan.get("integration_dir") and os.path.isdir(plan["integration_dir"]) else repo_dir(plan)
     r = git(["diff", "--name-only", f"{base}..{t['branch']}"], cwd=cwd)
     if r.returncode:
         die(f"git diff failed for {t['id']}: {r.stderr.strip()}")
@@ -890,7 +924,7 @@ def cmd_land(args):
     if unmerged:
         print(f"warning: writers not merged: {', '.join(unmerged)}")
     ib = plan["integration_branch"]
-    print(git(["diff", "--stat", f"{plan['base_sha']}..{ib}"], cwd=plan["run_dir"]).stdout)
+    print(git(["diff", "--stat", f"{plan['base_sha']}..{ib}"], cwd=repo_dir(plan)).stdout)
     print(f"Nothing has touched your working branch. To land the result:\n"
           f"  git merge {ib}        # or open a PR from {ib}\n"
           f"Then: python orch.py cleanup {plan['run_dir']} --all")
@@ -970,7 +1004,7 @@ def remove_worktree(path, cwd):
 
 def cmd_cleanup(args):
     plan = load(args.run_dir)
-    cwd = plan["run_dir"]
+    cwd = repo_dir(plan)
     wts = {w.get("branch"): w["path"] for w in worktrees(cwd)}
     for t in plan["tasks"]:
         b = t.get("branch")
@@ -1235,6 +1269,9 @@ def main():
     s.add_argument("--link-dir", dest="link_dirs", action="append", metavar="NAME",
                    help="top-level folder (e.g. node_modules) that writers get as a LINK to the main checkout "
                         "instead of installing it again; repeatable. Never modify it from a worktree")
+    s.add_argument("--repo", metavar="PATH",
+                   help="git repository to work on (default: the repo containing the run dir, else the current "
+                        "directory's repo). Lets the run dir live outside the repo, e.g. as a sibling folder")
     add_policy_flags(s)
     sp("validate", cmd_validate)
     sp("next", cmd_next)

@@ -179,6 +179,48 @@ def test_heavy(tmp):
     check("heavy without a command is an error", orch("heavy", run).returncode != 0)
 
 
+def same_path(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def test_repo_dir(tmp):
+    """repo_dir: run dir inside the repo is ignored by git add -A; --repo allows a run dir outside it."""
+    repo = new_repo(tmp, "repo_d")
+    run = os.path.join(repo, ".claude/runs/d1")
+    orch("init", run, "--goal", "inside", cwd=repo)
+    plan = json.load(open(run + "/plan.json"))
+    check("init records repo_dir", plan.get("repo_dir") and same_path(plan["repo_dir"], repo), str(plan.get("repo_dir")))
+    check("init writes .gitignore '*' in a run dir inside the repo",
+          open(run + "/.gitignore").read().strip() == "*")
+    sh("git add -A", cwd=repo)
+    tracked = sh(["git", "ls-files"], cwd=repo).stdout
+    check("git add -A cannot commit run files", ".claude" not in tracked, tracked)
+    sh("git reset -q", cwd=repo)
+    del plan["repo_dir"]  # a plan written by an older version
+    json.dump(plan, open(run + "/plan.json", "w"), indent=2)
+    check("old plans without repo_dir still work", orch("status", run).returncode == 0 and orch("land", run).returncode == 0)
+
+    out = os.path.join(tmp, "runs_d", "o1")  # outside the repo
+    r = orch("init", out, "--goal", "outside", "--repo", repo, cwd=tmp)
+    plan = json.load(open(out + "/plan.json"))
+    check("init --repo works with a run dir outside the repo",
+          r.returncode == 0 and same_path(plan["repo_dir"], repo) and os.path.isdir(out + "/integration"), r.stdout + r.stderr)
+    check("no .gitignore is written outside the repo", not os.path.exists(out + "/.gitignore"))
+    one_writer(repo, out, os.path.join(tmp, "wts_d"))
+    check("validate works for an outside run dir", orch("validate", out).returncode == 0)
+    r = orch("integrate", out)
+    check("integrate works for an outside run dir", r.returncode == 0 and "[w1] merged" in r.stdout, r.stdout + r.stderr)
+    check("land works for an outside run dir", orch("land", out).returncode == 0)
+    r = orch("cleanup", out, "--all")
+    check("cleanup works for an outside run dir", "removed agent/w1" in r.stdout and not os.path.exists(out + "/integration"), r.stdout + r.stderr)
+    out2 = os.path.join(tmp, "runs_d", "o2")
+    orch("init", out2, "--goal", "default repo", cwd=repo)
+    check("default repo is the current directory's repo when the run dir is outside any repo",
+          same_path(json.load(open(out2 + "/plan.json"))["repo_dir"], repo))
+    r = orch("init", os.path.join(tmp, "runs_d", "o3"), "--goal", "bad", "--repo", tmp, cwd=tmp)
+    check("init --repo rejects a folder that is not in a git repo", r.returncode != 0 and "not inside a git repository" in r.stderr, r.stderr)
+
+
 def main():
     tmp = tempfile.mkdtemp()
     repo, wts = os.path.join(tmp, "repo"), os.path.join(tmp, "wts")
@@ -386,6 +428,7 @@ def main():
     test_safe_cleanup(tmp)
     test_link_dirs(tmp)
     test_heavy(tmp)
+    test_repo_dir(tmp)
 
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + ', '.join(fails)}")
     sys.exit(1 if fails else 0)

@@ -98,6 +98,10 @@ A pausa é global porque um limite de conta ou uma falha de proxy atinge todos o
 
 Cada worktree de escritor arranca de um commit exato (`start_sha`). Os escritores de uma onda trabalham em paralelo; no fim, o `integrate` junta-os no branch `orch/<run>`. Um escritor que depende de outro **só é desbloqueado depois de este estar integrado**, e arranca do resultado integrado. É isto que garante, por exemplo, que a tarefa de testes vê o código que deve testar.
 
+### Onde fica a pasta da corrida
+
+Por defeito a corrida vive dentro do repositório (`.claude/runs/<id>`), e o `init` escreve lá um `.gitignore` com `*`, para que `git add -A` nunca faça commit de ficheiros da corrida. Mesmo assim, os worktrees dentro dessa pasta são pastas normais do projecto: o vitest, o eslint ou o `tsc` do próprio projecto podem varrê-las. Ou excluis `.claude/runs` nas configurações dessas ferramentas, ou pões a corrida fora do repositório: `orch.py init ../projeto-runs/<id> --repo .` (pasta irmã). O repositório fica guardado no plano como `repo_dir`; planos antigos, sem esse campo, continuam a funcionar.
+
 ### Camadas de segurança
 
 ![Camadas de segurança](docs/img/04-safety.svg)

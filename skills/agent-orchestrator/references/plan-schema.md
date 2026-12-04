@@ -9,6 +9,7 @@ Located at `.claude/runs/<run-id>/plan.json`. Only the orchestrator edits it.
 | `goal` | One-line objective of the run |
 | `mode` | `checkpoint` (default: pause for approval at Checkpoint A and B) or `auto` |
 | `run_id`, `run_dir` | Run name and its absolute path (set by `init`) |
+| `repo_dir` | The git repository the run works on (`init --repo`; default the repo containing the run dir). Missing in old plans: the run dir is then the repo |
 | `base_sha` | Commit readers analyze and the integration branch starts from |
 | `integration_branch`, `integration_dir` | `orch/<run-id>` and its worktree; writers merge here |
 | `retry_policy` | Back-off settings chosen at the start (see below) |
