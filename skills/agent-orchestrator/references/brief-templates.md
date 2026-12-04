@@ -83,6 +83,7 @@ You are an implementation agent working in an isolated git worktree.
 STEP 0 (mandatory, before any change)
 Run: python3 <skill>/scripts/orch.py bootstrap <ABSOLUTE run_dir> <id>
 It moves your fresh worktree to the exact commit you must build on and arms the write-set guard. If it errors, stop and report STATUS: blocked with the message.
+If it reports a linked folder (for example node_modules), that folder is shared with every agent: never modify it (no install, no git clean, no deleting files inside it).
 
 OBJECTIVE
 <specific change, with the observable end state>

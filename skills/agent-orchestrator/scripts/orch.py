@@ -2,7 +2,7 @@
 """Run-state manager for the agent-orchestrator skill (stdlib only).
 
 Run lifecycle
-  init <run_dir> --goal TEXT [--mode checkpoint|auto] [--test-cmd CMD]
+  init <run_dir> --goal TEXT [--mode checkpoint|auto] [--test-cmd CMD] [--link-dir NAME]...
   validate <run_dir>
   next <run_dir>                      tasks that can be launched now
   set <run_dir> <id> <status> [--summary T] [--branch B]
@@ -296,6 +296,85 @@ def print_check(errors, warnings):
         print(f"ERROR: {e}")
 
 
+# ------------------------------------------------- shared link dirs
+def csv_unique(items):
+    out = []
+    for x in items or []:
+        x = x.strip()
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def valid_link_name(name):
+    return bool(name) and name not in (".", "..") and not any(c in name for c in "/\\:*?[]")
+
+
+def under_link_dir(rel, plan):
+    """True when a repo-relative path lies inside one of the plan's linked folders (not a change)."""
+    rel = rel.replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel.split("/")[0] in (plan.get("link_dirs") or [])
+
+
+def main_checkout(cwd):
+    """Top folder of the main checkout, found through the shared git dir (works from any worktree)."""
+    r = git(["rev-parse", "--git-common-dir"], cwd=cwd)
+    if r.returncode or not r.stdout.strip():
+        return None
+    common = os.path.abspath(os.path.join(cwd, r.stdout.strip()))
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else None
+
+
+def create_junction(link, target):
+    try:
+        import _winapi  # CPython on Windows; handles spaces in paths
+        _winapi.CreateJunction(target, link)
+        return True
+    except (ImportError, AttributeError, OSError):
+        pass
+    return run(["cmd", "/c", "mklink", "/J", link, target]).returncode == 0  # argument list: spaces are safe
+
+
+def create_link(link, target):
+    """Symlink on POSIX, junction on Windows (no admin rights needed). True on success."""
+    link, target = os.path.normpath(link), os.path.normpath(target)
+    if os.name == "nt":
+        return create_junction(link, target)
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        return False
+
+
+def link_one(main, worktree, name):
+    dest = os.path.join(worktree, name)
+    src = os.path.join(main, name) if main else None
+    if os.path.lexists(dest):
+        return False
+    if not (src and os.path.isdir(src)):
+        print(f"note: nothing to link for '{name}' (not found in the main checkout)")
+        return False
+    if not create_link(dest, src):
+        print(f"warning: could not link {dest} -> {src}")
+        return False
+    print(f"linked {name} -> {src}")
+    return True
+
+
+def link_shared_dirs(plan, worktree):
+    """Link each plan `link_dirs` folder that the main checkout has and this worktree lacks."""
+    names = plan.get("link_dirs") or []
+    main = main_checkout(worktree) if names else None
+    made = [n for n in names if link_one(main, worktree, n)]
+    if made:
+        print(f"warning: {', '.join(made)} is a LINK to the main checkout, shared by every agent. "
+              f"NEVER modify it from here: no npm/pnpm install, no git clean, no deleting files inside it.")
+    return made
+
+
 # ------------------------------------------------------------------ init
 POLICY_FLAGS = {  # cli attribute -> policy key
     "transient_wait": "transient_wait_sec", "limit_wait": "limit_wait_sec",
@@ -315,6 +394,10 @@ def policy_from_args(args, base=None):
 
 def cmd_init(args):
     run_dir = os.path.abspath(args.run_dir)
+    link_dirs = csv_unique(args.link_dirs)
+    bad = [n for n in link_dirs if not valid_link_name(n)]
+    if bad:
+        die(f"--link-dir takes a plain top-level folder name (e.g. node_modules), got: {', '.join(bad)}")
     if os.path.exists(plan_path(run_dir)):
         die("plan.json already exists; refusing to overwrite")
     os.makedirs(run_dir, exist_ok=True)
@@ -336,6 +419,7 @@ def cmd_init(args):
         "integration_branch": f"orch/{run_id}" if sha else None,
         "integration_dir": os.path.join(run_dir, "integration") if sha else None,
         "test_cmd": args.test_cmd,
+        "link_dirs": link_dirs,
         "retry_policy": policy_from_args(args),
         "waited_total_sec": 0,
         "paused_until": None,
@@ -352,6 +436,7 @@ def cmd_init(args):
         r = git(["worktree", "add", plan["integration_dir"], plan["integration_branch"]], cwd=run_dir)
         if r.returncode:
             die(f"cannot create integration worktree: {r.stderr.strip()}")
+        link_shared_dirs(plan, plan["integration_dir"])
     save(run_dir, plan)
     print(f"initialized {run_dir}\n  base_sha={sha}\n  integration={plan['integration_branch']} at {plan['integration_dir']}")
 
@@ -637,15 +722,22 @@ def cmd_bootstrap(args):
     top = git(["rev-parse", "--show-toplevel"]).stdout.strip()
     with open(os.path.join(top, MARKER), "w") as f:
         json.dump({"run_dir": run_dir, "task": t["id"]}, f)
+    names = plan.get("link_dirs") or []
+    add_excludes(top, [MARKER] + [f"/{n}" for n in names])  # keep markers and links out of `git add -A`
+    link_shared_dirs(plan, top)
+    br = git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+    print(f"ready: task={t['id']} start_sha={start[:10]} branch={br}\nwrite_set={effective_write_set(t)}")
+
+
+def add_excludes(top, entries):
     exclude = git(["rev-parse", "--git-path", "info/exclude"]).stdout.strip()
     exclude = exclude if os.path.isabs(exclude) else os.path.join(top, exclude)
     os.makedirs(os.path.dirname(exclude), exist_ok=True)
-    existing = open(exclude).read() if os.path.exists(exclude) else ""
-    if MARKER not in existing:
+    existing = open(exclude).read().splitlines() if os.path.exists(exclude) else []
+    new = [e for e in entries if e not in existing]
+    if new:
         with open(exclude, "a") as f:
-            f.write(f"\n{MARKER}\n")
-    br = git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-    print(f"ready: task={t['id']} start_sha={start[:10]} branch={br}\nwrite_set={effective_write_set(t)}")
+            f.write("\n" + "\n".join(new) + "\n")
 
 
 def writeset_violations(plan, t):
@@ -654,7 +746,7 @@ def writeset_violations(plan, t):
     r = git(["diff", "--name-only", f"{base}..{t['branch']}"], cwd=cwd)
     if r.returncode:
         die(f"git diff failed for {t['id']}: {r.stderr.strip()}")
-    files = [f for f in r.stdout.splitlines() if f]
+    files = [f for f in r.stdout.splitlines() if f and not under_link_dir(f, plan)]  # links are not changes
     return files, [f for f in files if not in_write_set(f, effective_write_set(t))]
 
 
@@ -1045,6 +1137,9 @@ def main():
     s.add_argument("--goal", required=True)
     s.add_argument("--mode", choices=["checkpoint", "auto"], default="checkpoint")
     s.add_argument("--test-cmd", dest="test_cmd")
+    s.add_argument("--link-dir", dest="link_dirs", action="append", metavar="NAME",
+                   help="top-level folder (e.g. node_modules) that writers get as a LINK to the main checkout "
+                        "instead of installing it again; repeatable. Never modify it from a worktree")
     add_policy_flags(s)
     sp("validate", cmd_validate)
     sp("next", cmd_next)

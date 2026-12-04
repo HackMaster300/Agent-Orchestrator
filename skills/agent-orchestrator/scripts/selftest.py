@@ -114,6 +114,44 @@ def test_safe_cleanup(tmp):
         check("fail-safe left the target intact", os.path.isfile(os.path.join(target, "pkg/index.js")))
 
 
+def test_link_dirs(tmp):
+    """init --link-dir + bootstrap: writers get shared folders as links; guard and check-writeset ignore them."""
+    sys.path.insert(0, HERE)
+    import orch as om
+    repo = new_repo(tmp, "repo_b")
+    write(os.path.join(repo, "node_modules/pkg/i.js"), "dep\n")  # untracked, like a real install
+    run, wts = os.path.join(repo, ".claude/runs/b1"), os.path.join(tmp, "wts_b")
+    r = orch("init", run, "--goal", "links", "--link-dir", "node_modules", "--link-dir", "absent_dir", cwd=repo)
+    plan = json.load(open(run + "/plan.json"))
+    check("init --link-dir is stored in the plan", plan.get("link_dirs") == ["node_modules", "absent_dir"], r.stdout + r.stderr)
+    r = orch("init", os.path.join(repo, ".claude/runs/b2"), "--goal", "x", "--link-dir", "a/b", cwd=repo)
+    check("init --link-dir rejects a path", r.returncode != 0 and "plain top-level" in r.stderr, r.stderr)
+    check("link name validation", om.valid_link_name("node_modules") and not om.valid_link_name("..") and not om.valid_link_name("a\\b"))
+    check("under_link_dir matches only the top-level folder",
+          om.under_link_dir("node_modules/x.js", plan) and not om.under_link_dir("src/node_modules/x.js", plan)
+          and not om.under_link_dir("node_modules_old/x.js", plan))
+    wt, b = one_writer(repo, run, wts)
+    if not os.path.islink(os.path.join(wt, "node_modules")) and not om.is_link(os.path.join(wt, "node_modules")):
+        print("SKIP link-dir checks: this platform cannot create a directory link here")
+        return
+    check("bootstrap links the shared folder", os.path.isfile(os.path.join(wt, "node_modules/pkg/i.js")), b.stdout + b.stderr)
+    check("bootstrap warns never to modify the link", "NEVER modify" in b.stdout, b.stdout)
+    check("integration worktree is linked too", om.is_link(os.path.join(run, "integration", "node_modules")))
+    check("missing folders are skipped quietly", not os.path.exists(os.path.join(wt, "absent_dir")) and b.returncode == 0)
+    check("link is kept out of the writer's commit", "node_modules" not in sh(["git", "ls-files"], cwd=wt).stdout)
+    check("second bootstrap is idempotent", orch("bootstrap", run, "w1", cwd=wt).returncode == 0
+          and os.path.isfile(os.path.join(wt, "node_modules/pkg/i.js")))
+    check("check-writeset ignores link dirs", orch("check-writeset", run, "w1").returncode == 0)
+    g = sh([sys.executable, GUARD], inp=json.dumps({"cwd": wt, "tool_name": "Write",
+                                                    "tool_input": {"file_path": os.path.join(wt, "node_modules/pkg/i.js")}}))
+    check("guard blocks edits through a linked folder", g.returncode == 2 and "linked shared folder" in g.stderr, g.stderr)
+    g = sh([sys.executable, GUARD], inp=json.dumps({"cwd": wt, "tool_name": "Write",
+                                                    "tool_input": {"file_path": os.path.join(wt, "src/ok.py")}}))
+    check("guard still allows the write-set", g.returncode == 0, g.stderr)
+    r = orch("cleanup", run, "--all")
+    check("shared folder survives integrate + cleanup", os.path.isfile(os.path.join(repo, "node_modules/pkg/i.js")), r.stdout + r.stderr)
+
+
 def main():
     tmp = tempfile.mkdtemp()
     repo, wts = os.path.join(tmp, "repo"), os.path.join(tmp, "wts")
@@ -319,6 +357,7 @@ def main():
     check("unmerged branches are kept", "agent/w2" in sh("git branch", cwd=repo).stdout)
 
     test_safe_cleanup(tmp)
+    test_link_dirs(tmp)
 
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + ', '.join(fails)}")
     sys.exit(1 if fails else 0)

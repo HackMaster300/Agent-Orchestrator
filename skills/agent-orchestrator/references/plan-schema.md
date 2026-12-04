@@ -15,6 +15,7 @@ Located at `.claude/runs/<run-id>/plan.json`. Only the orchestrator edits it.
 | `paused_until`, `halted`, `waited_total_sec` | Run-wide pause after limit/proxy errors, halt reason, time spent waiting |
 | `union_files` | Concrete append-only files that concurrent writers may all change; merged with git's union driver |
 | `test_cmd` | Command run after each merge; a failure reverts that merge |
+| `link_dirs` | Top-level folder names (e.g. `node_modules`) that `bootstrap` links from the main checkout into each worktree (symlink on POSIX, junction on Windows) so writers do not reinstall them. Set with `init --link-dir`. Shared and read-only in practice: never modify them from a worktree; the guard blocks edits through them and `check-writeset` ignores them |
 | `max_parallel` | Concurrency per kind, defaults `read:6, synth:1, write:3, review:2` |
 | `tasks` | List of task objects |
 

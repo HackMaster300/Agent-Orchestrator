@@ -18,6 +18,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
+def through_link(target, cwd, top, plan):
+    """True when the path (as given, links not resolved) is inside one of the plan's link_dirs."""
+    from orch import under_link_dir  # noqa: E402
+    raw = os.path.abspath(target if os.path.isabs(target) else os.path.join(cwd, target))
+    rel = os.path.relpath(raw, os.path.abspath(top))
+    if rel == ".." or rel.startswith(".." + os.sep):
+        return False
+    return under_link_dir(rel.replace(os.sep, "/"), plan)
+
+
 def main():
     data = json.load(sys.stdin)
     if data.get("tool_name") not in EDIT_TOOLS:
@@ -37,6 +47,11 @@ def main():
     plan = load(info["run_dir"])
     task = {t["id"]: t for t in plan["tasks"]}[info["task"]]
 
+    if through_link(target, cwd, top, plan):
+        print(f"[orchestrator] BLOCKED: {target} is inside a linked shared folder "
+              f"{plan.get('link_dirs')}: it points to the main checkout and is shared by every agent. "
+              f"Never modify it from a worktree (no installs, no deletes).", file=sys.stderr)
+        return 2
     target = os.path.realpath(target if os.path.isabs(target) else os.path.join(cwd, target))
     top_real = os.path.realpath(top)
     run_real = os.path.realpath(info["run_dir"])

@@ -64,6 +64,8 @@ python <skill>/scripts/orch.py init .claude/runs/<run-id> --goal "<one line>" --
 The retry flags shown are the *Balanced* values; fill them from the user's answers. *Fail fast* is `--max-retries 0`.
 This records `base_sha`, creates `findings/ results/ briefs/`, and creates the integration branch `orch/<run-id>` with its own worktree under `<run_dir>/integration`. `--test-cmd` is run after every merge; without it, integration cannot catch broken merges. Add `.claude/runs/` to `.gitignore`.
 
+**Shared dependency folders.** If writers need an installed dependency folder (for example `node_modules`), pass `--link-dir node_modules` to `init` (repeatable). `bootstrap` then links it from the main checkout into each writer worktree, and the integration worktree gets the link at `init`, so `test_cmd` works without a second install. The linked folder is shared by every agent and must never be modified from a worktree: no `npm install`, no `git clean`, no deleting files inside it (the guard blocks edits through it). `cleanup` removes the links themselves before removing a worktree, so the main checkout's folder is never touched.
+
 Always pass **absolute** run-dir paths inside briefs: writers run in a different directory.
 
 If the working tree is dirty, tell the user and either commit/stash or proceed knowing that worktrees will not see uncommitted changes.
