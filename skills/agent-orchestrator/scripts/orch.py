@@ -426,12 +426,38 @@ def protect_run_dir(run_dir, repo):
             f.write("*\n")
 
 
-def cmd_init(args):
-    run_dir = os.path.abspath(args.run_dir)
-    link_dirs = csv_unique(args.link_dirs)
-    bad = [n for n in link_dirs if not valid_link_name(n)]
+def parse_link_dirs(items):
+    names = csv_unique(items)
+    bad = [n for n in names if not valid_link_name(n)]
     if bad:
         die(f"--link-dir takes a plain top-level folder name (e.g. node_modules), got: {', '.join(bad)}")
+    return names
+
+
+def head_sha(cwd):
+    r = git(["rev-parse", "HEAD"], cwd=cwd)
+    if r.returncode == 0:
+        return r.stdout.strip()
+    print("warning: not a git repo or no commits; base_sha unset (write lane needs git)")
+    return None
+
+
+def create_integration(plan, repo, sha):
+    """Integration branch + its worktree (with the plan's linked folders, so test_cmd can run)."""
+    if git(["status", "--porcelain"], cwd=repo).stdout.strip():
+        print("warning: working tree has uncommitted changes; agents will not see them")
+    r = git(["branch", plan["integration_branch"], sha], cwd=repo)
+    if r.returncode:
+        die(f"cannot create branch {plan['integration_branch']}: {r.stderr.strip()}")
+    r = git(["worktree", "add", plan["integration_dir"], plan["integration_branch"]], cwd=repo)
+    if r.returncode:
+        die(f"cannot create integration worktree: {r.stderr.strip()}")
+    link_shared_dirs(plan, plan["integration_dir"])
+
+
+def cmd_init(args):
+    run_dir = os.path.abspath(args.run_dir)
+    link_dirs = parse_link_dirs(args.link_dirs)
     if os.path.exists(plan_path(run_dir)):
         die("plan.json already exists; refusing to overwrite")
     os.makedirs(run_dir, exist_ok=True)
@@ -439,12 +465,7 @@ def cmd_init(args):
         os.makedirs(os.path.join(run_dir, sub), exist_ok=True)
     repo = resolve_repo(args.repo, run_dir)
     protect_run_dir(run_dir, repo)
-    sha = None
-    r = git(["rev-parse", "HEAD"], cwd=repo or run_dir)
-    if r.returncode == 0:
-        sha = r.stdout.strip()
-    else:
-        print("warning: not a git repo or no commits; base_sha unset (write lane needs git)")
+    sha = head_sha(repo or run_dir)
     run_id = os.path.basename(run_dir.rstrip("/"))
     plan = {
         "goal": args.goal,
@@ -465,15 +486,7 @@ def cmd_init(args):
         "tasks": [],
     }
     if sha:
-        if git(["status", "--porcelain"], cwd=repo).stdout.strip():
-            print("warning: working tree has uncommitted changes; agents will not see them")
-        r = git(["branch", plan["integration_branch"], sha], cwd=repo)
-        if r.returncode:
-            die(f"cannot create branch {plan['integration_branch']}: {r.stderr.strip()}")
-        r = git(["worktree", "add", plan["integration_dir"], plan["integration_branch"]], cwd=repo)
-        if r.returncode:
-            die(f"cannot create integration worktree: {r.stderr.strip()}")
-        link_shared_dirs(plan, plan["integration_dir"])
+        create_integration(plan, repo, sha)
     save(run_dir, plan)
     print(f"initialized {run_dir}\n  base_sha={sha}\n  integration={plan['integration_branch']} at {plan['integration_dir']}")
     print(f"  repo={repo}")
