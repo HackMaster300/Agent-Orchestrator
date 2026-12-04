@@ -69,3 +69,15 @@ E6 hook blocks:     yes / no / hook not triggered
 E7 permissions:     ok / needed allow-list: ____
 E8 error texts:     matched table / differences: ____
 ```
+
+## Observed in a live session
+
+One real run (Windows 11, a Next.js project, behind a corporate proxy, several agents on a machine with little free memory) gave these observations. This is a single session, not the full protocol above.
+
+Observed:
+- Writer agents launched with `isolation: "worktree"` started inside `.claude/worktrees/agent-<id>`.
+- `orch.py bootstrap` ran successfully from there.
+- `ERR_PROXY_TUNNEL` interruptions happened repeatedly. A resumed agent (same agent, continued with a message) kept its worktree and its partial work.
+- Two parallel writers plus a third agent worked without file collisions, thanks to disjoint write-sets.
+
+Still unverified (do not rely on these): E1 parallelism timing, E2 notification without polling, E3 which commit a fresh worktree starts from, E4 nesting, E6 whether the hook fires in worktree agents, E7 permission behavior, E8 the exact error texts for usage limits, and anything not listed under "Observed" above.

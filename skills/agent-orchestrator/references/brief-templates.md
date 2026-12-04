@@ -111,7 +111,7 @@ BUDGET
 If you are not converging after <N> attempts at the same failure, stop and report STATUS: blocked with what you tried.
 
 FINISH
-Commit your work on your branch with a clear message. Write <run_dir>/results/<id>.md (under 200 words: what changed, tests run, caveats). In the return contract, add the branch name to SUMMARY.
+Commit WIP often on your branch (small commits), so an interruption such as a proxy error loses little and you can be resumed where you stopped. When finished, commit your work on your branch with a clear message. Write <run_dir>/results/<id>.md (under 200 words: what changed, tests run, caveats). In the return contract, add the branch name to SUMMARY.
 
 <return contract>
 ```

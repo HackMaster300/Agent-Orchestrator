@@ -4,7 +4,7 @@
 
 Uma skill do Claude Code para coordenar **muitos subagentes em paralelo** num trabalho que mistura pesquisa e código, sem colisões, sem perder o estado e sem gastar tokens à toa.
 
-> **Estado:** protótipo funcional. A lógica dos scripts e do hook está coberta por um autoteste sem agentes (64 verificações por contagem estática do código), mas a validação em sessões reais do Claude Code ainda está em curso. Não há CI. Ver [Estado do projecto](#estado-do-projecto).
+> **Estado:** protótipo funcional. A lógica dos scripts e do hook está coberta por um autoteste sem agentes (105 verificações numa execução em Windows), mas a validação em sessões reais do Claude Code ainda é parcial. Não há CI. Ver [Estado do projecto](#estado-do-projecto).
 
 ![Visão geral](docs/img/01-overview.svg)
 
@@ -138,7 +138,8 @@ O Claude usa-os por ti; ficam documentados para depurar ou retomar uma corrida.
 
 | Comando | Para quê |
 |---|---|
-| `init <dir> --goal T [--test-cmd C]` | Cria a corrida, o branch e o worktree de integração |
+| `init <dir> --goal T [--test-cmd C] [--link-dir N]... [--repo P]` | Cria a corrida, o branch e o worktree de integração. `--link-dir node_modules` (repetível) liga essa pasta do checkout principal a cada worktree (symlink em POSIX, junction no Windows) em vez de reinstalar; nunca a modifiques de um worktree. `--repo P` indica o repositório, para a pasta da corrida ficar fora dele |
+| `heavy <dir> [--timeout-min N] -- CMD...` | Corre um comando pesado (build, testes completos, browser) sob uma trava entre agentes: só um de cada vez. Devolve o código do comando; sai com 75 se esperar mais do que o limite; uma trava parada há mais de 25 min é tomada |
 | `add / update / remove` | Edita o plano e revalida (recusa planos inválidos) |
 | `validate <dir>` | Ciclos, dependências, write-sets, portão de síntese |
 | `next <dir>` | Tarefas que podem arrancar agora, respeitando limites e dependências |
@@ -155,7 +156,11 @@ O Claude usa-os por ti; ficam documentados para depurar ou retomar uma corrida.
 | `check-writeset <dir> <id>` | O escritor ficou dentro do seu write-set? |
 | `integrate <dir>` | Verifica, junta, testa e reverte se falhar |
 | `land <dir>` | Resumo final e como aterrar o resultado |
-| `cleanup <dir> [--all]` | Remove branches e worktrees já integrados |
+| `cleanup <dir> [--all]` | Remove branches e worktrees já integrados. Antes de cada remoção desliga só os links do topo do worktree (nunca recursivo); se um link não se desligar, esse worktree fica e é avisado |
+
+### Máquinas com pouca memória e Windows
+
+Vários agentes a fazer builds, a correr a suite completa e a abrir browsers ao mesmo tempo esgotam a RAM. Baixa a concorrência (`orch.py policy <dir> --max-write 2`) e passa o trabalho pesado por `orch.py heavy <dir> -- <comando>`. No Windows, junctions e symlinks são um risco de perda de dados: um `git worktree remove --force` pode seguir um link e apagar o conteúdo do destino. Por isso o `cleanup` desliga os links primeiro. Para apagar um link à mão, apaga o link (`rmdir <link>`), nunca `rm -r`. Erros de proxy são frequentes: regista com `orch.py error`, espera e **retoma o mesmo agente** (`SendMessage`) em vez de o relançar; os escritores fazem commit de WIP com frequência. Mais detalhes no [`SKILL.md`](skills/agent-orchestrator/SKILL.md).
 
 ### Poupança de tokens
 
@@ -191,12 +196,14 @@ O `SKILL.md` e as referências estão em inglês porque é a língua em que o Cl
 python3 skills/agent-orchestrator/scripts/selftest.py
 ```
 
-Cria um repositório temporário, simula escritores com worktrees reais e verifica: bootstrap, write-sets, integração por ondas, conflitos, reversão por testes falhados, edição do plano, o hook, e a política de retentativas (espera, pausa global, esgotamento e retoma) e os ficheiros partilhados (regiões, conflito, union e fragmentos).
+Cria um repositório temporário, simula escritores com worktrees reais e verifica: bootstrap, write-sets, integração por ondas, conflitos, reversão por testes falhados, edição do plano, o hook, e a política de retentativas (espera, pausa global, esgotamento e retoma) os ficheiros partilhados (regiões, conflito, union e fragmentos), a limpeza segura com links, `--link-dir`, `--repo` e a trava `heavy`.
 
 ## Estado do projecto
 
-- **Maturidade:** protótipo funcional. A lógica determinística (plano, write-sets, integração, retentativas, hook) é testada pelo autoteste; o comportamento do Claude Code com subagentes e worktrees é o que ainda precisa de validação em sessões reais (ver [`verify-assumptions.md`](skills/agent-orchestrator/references/verify-assumptions.md)).
-- **Autoteste:** `selftest.py` tem 59 chamadas a `check(`, uma delas num ciclo de 6 iterações, o que dá 64 verificações por contagem estática. O número não foi confirmado por execução.
+- **Maturidade:** continua a ser um protótipo. A lógica determinística (plano, write-sets, integração, retentativas, hook, links, trava `heavy`, pasta da corrida fora do repo) é testada pelo autoteste; o comportamento do Claude Code com subagentes e worktrees só foi observado numa sessão real, e só em parte.
+- **O que foi observado numa sessão real** (Windows 11, projecto Next.js, atrás de um proxy empresarial): os escritores lançados com `isolation: "worktree"` arrancaram em `.claude/worktrees/agent-<id>`; o `bootstrap` correu bem a partir dali; houve interrupções `ERR_PROXY_TUNNEL` repetidas e um agente retomado manteve o worktree e o trabalho parcial; dois escritores em paralelo mais um terceiro agente trabalharam sem colisões graças a write-sets disjuntos. O resto das hipóteses continua por verificar (ver [`verify-assumptions.md`](skills/agent-orchestrator/references/verify-assumptions.md)).
+- **Lições dessa sessão, agora no código:** `cleanup` deixou de poder apagar através de junctions/symlinks, `--link-dir` poupa o `npm install` por escritor, `heavy` evita esgotar a memória e `--repo` tira a pasta da corrida de dentro do projecto.
+- **Autoteste:** `selftest.py` fez 105 verificações (`PASS`) na última execução em Windows, 0 falhas. Em plataformas que não consigam criar links de pastas, as verificações de links são saltadas com uma nota. O número é de uma execução, não de uma contagem estática.
 - **CI:** não existe workflow de GitHub Actions; o autoteste corre-se à mão.
 - **Marca e autoria:** Zharak é a marca do autor deste repositório, Zerdone Rocha.
 

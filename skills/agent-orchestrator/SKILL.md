@@ -172,6 +172,17 @@ When the budget is exhausted the command prints `EXHAUSTED` and, for `pause` and
 
 If your own session hits its usage limit, you cannot wait it out. State is on disk: tell the user to resume after the reset by opening the project and asking you to continue the run (`status`, then `stale`, then `next`).
 
+### Proxy and transient errors in practice
+
+In real runs behind a corporate proxy, interruptions such as `ERR_PROXY_TUNNEL` happened repeatedly. What works:
+
+1. Record it: `orch.py error <run_dir> <id> --kind transient --note "ERR_PROXY_TUNNEL"`. This applies the back-off and pauses the run.
+2. Wait (one `sleep`, no polling).
+3. **Resume the same agent** with `SendMessage` to its id ("the network is back, continue where you stopped") instead of relaunching it. A resumed writer keeps its worktree, its branch and its partial work; a relaunch starts over and wastes both.
+4. Writers should **commit WIP often** (small commits on their own branch), so an interruption never loses more than a few minutes. Say so in the writer brief.
+
+Relaunch from scratch only when the agent cannot be resumed (its id is gone or it reports nothing recoverable); then `set <id> pending` first.
+
 ## Failure handling
 
 - First failure of a task (a real task failure, see the table above): relaunch once with the error and the agent's last output appended to the brief; `orch.py set ... failed` increments attempts.
@@ -180,6 +191,12 @@ If your own session hits its usage limit, you cannot wait it out. State is on di
 - If an agent exceeds its budget (files to open, max output size), it must stop and report what it has.
 - Silent deaths: `orch.py stale <run_dir> --minutes 30` lists `running` tasks that are overdue and says whether an output file exists. Check it when notifications stop arriving.
 - To redo a task cleanly: `orch.py set <run_dir> <id> pending` clears its branch, start_sha and merge state.
+
+## Writing briefs
+
+- Write each brief with a **file-writing tool** (Write/Edit) to `<run_dir>/briefs/<id>.md`, never with a shell heredoc or `echo`: quotes, backticks and `$` inside the text break shell-built briefs silently.
+- Put the rules **every writer shares** (conventions, test commands, the `heavy` rule, commit-WIP-often, never touch linked folders, the return contract) in one file, `<run_dir>/briefs/writer-common.md`, and have each brief point to it ("Read `<abs run_dir>/briefs/writer-common.md` first"). Keep each brief to the **task-specific part**: objective, write-set, region, definition of done.
+- Always use absolute paths in briefs; writers run in another directory.
 
 ## Low-memory machines
 
@@ -193,6 +210,12 @@ Several agents running builds, full test suites and browser sessions at the same
   Heavy means: production builds, the full test suite, type-checking the whole project, and any browser or Playwright session. Light work (editing, running one test file, a linter on one file, git commands) does not need it.
 - `heavy` returns the wrapped command's exit code. If the wait exceeds `--timeout-min` it exits 75 without running anything: wait and call it again, do not skip the check. A lock idle for more than 25 minutes is treated as abandoned and taken over (a running command refreshes it every minute).
 - Put the instruction in the writer brief (see `references/brief-templates.md`), and use `heavy` yourself for `test_cmd`-style runs outside `integrate`.
+
+## Windows notes
+
+- **Junctions and symlinks are a data-loss hazard.** A worktree folder that links to the main checkout (for example `node_modules`) can make `git worktree remove --force`, `rm -r` or `git clean` recurse into the link and delete the target's contents. Use `init --link-dir` and `cleanup` (it unlinks first and skips a worktree whose link it cannot remove). To remove a link by hand, delete the link itself (`rmdir <link>` on Windows, `rm <link>` or `unlink` on POSIX), never `rm -r`.
+- **`python` vs `python3`:** Windows usually has `python` (or `py`) and no `python3`. Use whichever runs in the shell the agents use, and write that exact command in the briefs.
+- **Quote paths with spaces** (`"C:\Users\Jane Doe\my repo"`); `orch.py` itself always passes argument lists to subprocesses, never shell strings, but your own commands in briefs may not.
 
 ## Token economy
 
