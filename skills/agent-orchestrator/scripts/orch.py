@@ -19,6 +19,7 @@ Writer support
   merge-order <run_dir>               dry run of the merge order
   land <run_dir>                      summary + how to land the result
   cleanup <run_dir> [--all]           remove merged branches/worktrees
+  heavy <run_dir> [--timeout-min N] -- CMD...   run a heavy command (build, full tests, browser) under a cross-agent lock
 Shared files (several concurrent agents on one file)
   union <run_dir> [paths...] [--remove]   append-only files merged with git's union driver
   assemble <run_dir> --target F --parts a,b   build one file from per-agent fragments
@@ -35,9 +36,12 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 KINDS = {"read", "synth", "write", "review"}
 STATUSES = {"pending", "running", "waiting", "done", "failed", "blocked"}
@@ -987,6 +991,97 @@ def cmd_cleanup(args):
         print(f"kept branches of unmerged writers: {', '.join(left)}")
 
 
+# ------------------------------------------------------------ heavy lock
+HEAVY_STALE_SEC = 25 * 60   # a lock nobody refreshed for this long is abandoned
+HEAVY_POLL_SEC = 5
+HEAVY_BEAT_SEC = 60         # the holder touches the lock this often while its command runs
+EX_TEMPFAIL = 75
+
+
+def lock_age(lock):
+    try:
+        return time.time() - os.stat(lock).st_mtime
+    except OSError:
+        return None
+
+
+def steal_if_stale(lock):
+    """Remove an abandoned lock. Re-checks the age right before removing, to keep the race tiny."""
+    age = lock_age(lock)
+    if age is None or age < HEAVY_STALE_SEC:
+        return False
+    print(f"heavy: stealing a stale lock (idle for {int(age / 60)} min; its holder probably died)")
+    try:
+        os.rmdir(lock)
+    except OSError:
+        return False
+    return True
+
+
+def try_lock(lock):
+    try:
+        os.mkdir(lock)  # atomic on every platform: exactly one process wins
+        return True
+    except FileExistsError:
+        return steal_if_stale(lock) and try_lock(lock)
+
+
+def heavy_acquire(lock, timeout_sec):
+    """Wait for the lock. True when acquired, False when the wait exceeded the timeout."""
+    deadline = time.time() + timeout_sec
+    announced = False
+    while not try_lock(lock):
+        if time.time() >= deadline:
+            return False
+        if not announced:
+            print(f"heavy: another agent is running a heavy command; waiting (up to {int(timeout_sec / 60)} min)")
+            announced = True
+        time.sleep(min(HEAVY_POLL_SEC, max(0.0, deadline - time.time())))
+    return True
+
+
+def heartbeat(lock, stop):
+    while not stop.wait(HEAVY_BEAT_SEC):
+        try:
+            os.utime(lock)
+        except OSError:
+            return
+
+
+def run_heavy(command):
+    exe = shutil.which(command[0])  # resolves npm.cmd & co on Windows without a shell string
+    try:
+        return subprocess.run([exe or command[0]] + command[1:]).returncode
+    except OSError as e:
+        print(f"heavy: cannot run {command[0]}: {e}", file=sys.stderr)
+        return 127
+
+
+def cmd_heavy(args):
+    run_dir = os.path.abspath(args.run_dir)
+    command = args.command
+    if not command:
+        die("heavy needs a command after `--`, e.g. heavy <run_dir> -- npm run build")
+    if not os.path.isdir(run_dir):
+        die(f"{run_dir} not found")
+    lock = os.path.join(run_dir, "heavy.lock")
+    if not heavy_acquire(lock, args.timeout_min * 60):
+        print(f"heavy: gave up after {args.timeout_min:g} min waiting for {lock}; "
+              f"try again later or lower the number of concurrent agents", file=sys.stderr)
+        sys.exit(EX_TEMPFAIL)
+    stop = threading.Event()
+    threading.Thread(target=heartbeat, args=(lock, stop), daemon=True).start()
+    try:
+        code = run_heavy(command)
+    finally:
+        stop.set()
+        try:
+            os.rmdir(lock)
+        except OSError:
+            pass
+    sys.exit(code)
+
+
 # ------------------------------------------------------- shared-file tools
 def cmd_union(args):
     run_dir = os.path.abspath(args.run_dir)
@@ -1173,6 +1268,9 @@ def main():
     s.add_argument("ids", nargs="*")
     s = sp("cleanup", cmd_cleanup)
     s.add_argument("--all", action="store_true")
+    s = sp("heavy", cmd_heavy)
+    s.add_argument("--timeout-min", dest="timeout_min", type=float, default=60,
+                   help="give up (exit 75) after waiting this many minutes for the lock (default 60)")
     s = sp("add", cmd_add)
     for a in ("--id", "--kind", "--title"):
         s.add_argument(a, required=True)
@@ -1191,7 +1289,13 @@ def main():
     s = sp("remove", cmd_remove, "id")
     s.add_argument("--rewire", action="store_true")
     s.add_argument("--force", action="store_true")
-    args = p.parse_args()
+    argv = sys.argv[1:]
+    rest = []
+    if "--" in argv:  # `heavy <run_dir> [--timeout-min N] -- <command...>`: the command is not parsed
+        i = argv.index("--")
+        argv, rest = argv[:i], argv[i + 1:]
+    args = p.parse_args(argv)
+    args.command = rest
     args.fn(args)
 
 

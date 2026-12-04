@@ -179,6 +179,19 @@ If your own session hits its usage limit, you cannot wait it out. State is on di
 - Silent deaths: `orch.py stale <run_dir> --minutes 30` lists `running` tasks that are overdue and says whether an output file exists. Check it when notifications stop arriving.
 - To redo a task cleanly: `orch.py set <run_dir> <id> pending` clears its branch, start_sha and merge state.
 
+## Low-memory machines
+
+Several agents running builds, full test suites and browser sessions at the same time can exhaust RAM, and then everything fails at once. On a machine with little free memory (a few GB):
+
+- Lower the writer concurrency: `orch.py policy <run_dir> --max-write 2` (or `--max-write 1`), and `--max-read` if readers are heavy too.
+- Wrap every **heavy** command in `heavy`, which holds a cross-agent lock so only one runs at a time (others wait their turn):
+  ```bash
+  python <skill>/scripts/orch.py heavy <ABSOLUTE run_dir> [--timeout-min 60] -- npm run build
+  ```
+  Heavy means: production builds, the full test suite, type-checking the whole project, and any browser or Playwright session. Light work (editing, running one test file, a linter on one file, git commands) does not need it.
+- `heavy` returns the wrapped command's exit code. If the wait exceeds `--timeout-min` it exits 75 without running anything: wait and call it again, do not skip the check. A lock idle for more than 25 minutes is treated as abandoned and taken over (a running command refreshes it every minute).
+- Put the instruction in the writer brief (see `references/brief-templates.md`), and use `heavy` yourself for `test_cmd`-style runs outside `integrate`.
+
 ## Token economy
 
 - Threshold: a task under roughly five minutes of work is cheaper to do yourself than to brief.

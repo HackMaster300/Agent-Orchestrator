@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORCH = os.path.join(HERE, "orch.py")
@@ -150,6 +151,32 @@ def test_link_dirs(tmp):
     check("guard still allows the write-set", g.returncode == 0, g.stderr)
     r = orch("cleanup", run, "--all")
     check("shared folder survives integrate + cleanup", os.path.isfile(os.path.join(repo, "node_modules/pkg/i.js")), r.stdout + r.stderr)
+
+
+def test_heavy(tmp):
+    """heavy: cross-agent lock around a command; exit code, release, stale steal, timeout."""
+    run = os.path.join(tmp, "run heavy")  # a space on purpose
+    os.makedirs(run)
+    lock = os.path.join(run, "heavy.lock")
+    out = os.path.join(run, "out.txt")
+    probe = f"import os,sys; open(r'{out}','w').write('held' if os.path.isdir(r'{lock}') else 'free'); sys.exit(7)"
+    r = orch("heavy", run, "--timeout-min", "1", "--", sys.executable, "-c", probe)
+    check("heavy runs the command under the lock and returns its exit code",
+          r.returncode == 7 and open(out).read() == "held", r.stdout + r.stderr)
+    check("heavy releases the lock afterwards", not os.path.exists(lock))
+    r = orch("heavy", run, "--", sys.executable, "-c", "print('args ok')")
+    check("heavy passes the command's arguments through", r.returncode == 0 and "args ok" in r.stdout, r.stdout + r.stderr)
+    os.mkdir(lock)
+    r = orch("heavy", run, "--timeout-min", "0", "--", sys.executable, "-c", "print('never')")
+    check("heavy times out with exit 75 while a fresh lock is held",
+          r.returncode == 75 and "never" not in r.stdout and os.path.isdir(lock), r.stdout + r.stderr)
+    old = time.time() - 30 * 60
+    os.utime(lock, (old, old))
+    r = orch("heavy", run, "--timeout-min", "1", "--", sys.executable, "-c", "print('after steal')")
+    check("heavy steals a stale lock (older than 25 min) and says so",
+          r.returncode == 0 and "stealing a stale lock" in r.stdout and "after steal" in r.stdout, r.stdout + r.stderr)
+    check("heavy leaves no lock after stealing", not os.path.exists(lock))
+    check("heavy without a command is an error", orch("heavy", run).returncode != 0)
 
 
 def main():
@@ -358,6 +385,7 @@ def main():
 
     test_safe_cleanup(tmp)
     test_link_dirs(tmp)
+    test_heavy(tmp)
 
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + ', '.join(fails)}")
     sys.exit(1 if fails else 0)

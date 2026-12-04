@@ -104,6 +104,9 @@ Do not edit <target>. Write your part to <run_dir>/fragments/<name> (plain conte
 QUALITY BAR
 Follow the conventions in CONTEXT.md. Run <test/lint command> for the code you changed and make it pass. Do not weaken or delete tests to make them pass.
 
+HEAVY COMMANDS (include on memory-constrained machines)
+Run every heavy command through the lock, one at a time across all agents: python3 <skill>/scripts/orch.py heavy <ABSOLUTE run_dir> -- <command>. Heavy means production builds, the full test suite, whole-project type checks and any browser session. Running one test file or a linter on one file is light and does not need it. If heavy exits 75 it timed out waiting: wait a little and run it again. Never bypass it.
+
 BUDGET
 If you are not converging after <N> attempts at the same failure, stop and report STATUS: blocked with what you tried.
 
